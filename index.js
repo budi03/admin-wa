@@ -16,6 +16,10 @@ const {
 
 const DISCORD_USER_TOKEN = process.env.DISCORD_USER_TOKEN;
 const WA_TARGET_JID = `${process.env.WA_TARGET_NUMBER}@s.whatsapp.net`;
+// Nomor akun WhatsApp yang akan ditautkan (format internasional, tanpa + atau spasi).
+// Bila tidak diisi, WA_TARGET_NUMBER dipakai sebagai fallback.
+const WA_PAIRING_NUMBER = (process.env.WA_PAIRING_NUMBER || process.env.WA_TARGET_NUMBER || '')
+  .replace(/\D/g, '');
 const FILTER_USER_ID = process.env.FILTER_USER_ID || '';
 
 const PORT = process.env.PORT || 3000;
@@ -29,6 +33,22 @@ if (!DISCORD_USER_TOKEN || !process.env.WA_TARGET_NUMBER) {
 
 let waSock = null;
 let isWaConnected = false;
+let pairingCodeRequested = false;
+
+async function showPairingCode() {
+  if (pairingCodeRequested || !waSock || !WA_PAIRING_NUMBER) return;
+
+  pairingCodeRequested = true;
+  try {
+    const code = await waSock.requestPairingCode(WA_PAIRING_NUMBER);
+    const formattedCode = code?.match(/.{1,4}/g)?.join('-') || code;
+    console.log(`\n[WA] Pairing code untuk +${WA_PAIRING_NUMBER}: ${formattedCode}`);
+    console.log('[WA] WhatsApp > Perangkat tertaut > Tautkan perangkat > Tautkan dengan nomor telepon.');
+  } catch (err) {
+    pairingCodeRequested = false;
+    throw err;
+  }
+}
 
 // Menyimpan relasi ID pesan WA -> ID Channel DM Discord untuk fitur balas (reply)
 const messageMap = new Map();
@@ -37,6 +57,7 @@ const messageMap = new Map();
 // 1. INISIALISASI WHATSAPP (olivea777/baileys)
 // ==========================================
 async function startWhatsApp() {
+  pairingCodeRequested = false;
   const { state, saveCreds } = await useMultiFileAuthState('./auth_info_baileys');
   const { version } = await fetchLatestBaileysVersion();
 
@@ -55,6 +76,13 @@ async function startWhatsApp() {
     if (qr) {
       console.log('\n[WA] Scan QR Code di bawah ini menggunakan WhatsApp:');
       qrcode.generate(qr, { small: true });
+
+      // QR dan kode ditampilkan bersamaan agar login tetap praktis dari log VPS.
+      if (WA_PAIRING_NUMBER) {
+        showPairingCode().catch((err) => {
+          console.error('[WA] Gagal membuat pairing code:', err.message);
+        });
+      }
     }
 
     if (connection === 'close') {
