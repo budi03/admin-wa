@@ -21,6 +21,14 @@ const WA_TARGET_JID = `${process.env.WA_TARGET_NUMBER}@s.whatsapp.net`;
 const WA_PAIRING_NUMBER = (process.env.WA_PAIRING_NUMBER || process.env.WA_TARGET_NUMBER || '')
   .replace(/\D/g, '');
 const FILTER_USER_ID = process.env.FILTER_USER_ID || '';
+const parseChannelIds = (value = '') =>
+  value
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean);
+
+const ITEMKU_CHAT_CHANNEL_IDS = parseChannelIds(process.env.ITEMKU_CHAT_CHANNEL_ID);
+const ITEMKU_ORDER_CHANNEL_IDS = parseChannelIds(process.env.ITEMKU_ORDER_CHANNEL_ID);
 
 const PORT = process.env.PORT || 3000;
 const ITEMKU_API_KEY = process.env.ITEMKU_API_KEY || '';
@@ -148,6 +156,36 @@ async function startWhatsApp() {
   });
 }
 
+function formatDiscordTextForWa(text) {
+  return text
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '$1: $2')
+    .replace(/\*\*([^*]+)\*\*/g, '*$1*')
+    .trim();
+}
+
+function extractDiscordMessageBody(d) {
+  const parts = [];
+
+  if (d.content && d.content.trim()) {
+    parts.push(formatDiscordTextForWa(d.content));
+  }
+
+  for (const embed of d.embeds || []) {
+    const embedLines = [];
+    if (embed.title) embedLines.push(`*${embed.title}*`);
+    if (embed.description) embedLines.push(formatDiscordTextForWa(embed.description));
+    for (const field of embed.fields || []) {
+      embedLines.push(`*${field.name}:* ${formatDiscordTextForWa(field.value || '')}`);
+    }
+    if (embed.footer?.text) embedLines.push(`_${embed.footer.text}_`);
+    if (embedLines.length > 0) {
+      parts.push(embedLines.join('\n'));
+    }
+  }
+
+  return parts.join('\n\n').trim() || '(Tidak ada teks)';
+}
+
 // ==========================================
 // 2. INISIALISASI DISCORD USER GATEWAY (WS)
 // ==========================================
@@ -202,28 +240,50 @@ function startDiscordGateway() {
     }
 
     if (t === 'MESSAGE_CREATE') {
-      if (d.guild_id || d.author.id === selfUserId) return;
-      if (FILTER_USER_ID && d.author.id !== FILTER_USER_ID) return;
+      if (d.author?.id === selfUserId) return;
 
-      const senderName = d.author.global_name
-        ? `${d.author.global_name} (@${d.author.username})`
-        : d.author.username;
-      const senderId = d.author.id;
       const channelId = d.channel_id;
-      const content = d.content || '(Tidak ada teks)';
+      const isItemkuChatChannel = ITEMKU_CHAT_CHANNEL_IDS.includes(channelId);
+      const isItemkuOrderChannel = ITEMKU_ORDER_CHANNEL_IDS.includes(channelId);
+      const isItemkuChannel = isItemkuChatChannel || isItemkuOrderChannel;
+
+      if (d.guild_id && !isItemkuChannel) return;
+      if (!d.guild_id && FILTER_USER_ID && d.author?.id !== FILTER_USER_ID) return;
+
+      const senderName = d.author?.global_name
+        ? `${d.author.global_name} (@${d.author.username})`
+        : d.author?.username || 'Unknown';
+      const senderId = d.author?.id || '-';
       const attachmentUrls = (d.attachments || []).map((att) => att.url);
 
-      let formattedMessage =
-        `📩 *DM Discord Masuk*\n` +
-        `👤 *Dari:* ${senderName}\n` +
-        `🆔 *ID:* \`${senderId}\`\n\n` +
-        `💬 *Pesan:*\n${content}`;
+      let formattedMessage;
+      if (isItemkuChannel) {
+        const body = extractDiscordMessageBody(d);
+        const header = isItemkuOrderChannel
+          ? '🛒 *Pesanan itemku (Discord)*'
+          : '💬 *Chat Pelanggan itemku (Discord)*';
+        const logTag = isItemkuOrderChannel
+          ? '[ITEMKU ORDER DISCORD]'
+          : '[ITEMKU CHAT DISCORD]';
+
+        formattedMessage =
+          `${header}\n` +
+          `🤖 *Webhook:* ${senderName}\n\n` +
+          `${body}`;
+        console.log(`${logTag} Dari ${senderName}: ${body}`);
+      } else {
+        const content = d.content || '(Tidak ada teks)';
+        formattedMessage =
+          `📩 *DM Discord Masuk*\n` +
+          `👤 *Dari:* ${senderName}\n` +
+          `🆔 *ID:* \`${senderId}\`\n\n` +
+          `💬 *Pesan:*\n${content}`;
+        console.log(`[DM MASUK] Dari ${senderName}: ${content}`);
+      }
 
       if (attachmentUrls.length > 0) {
         formattedMessage += `\n\n📎 *Lampiran:*\n${attachmentUrls.join('\n')}`;
       }
-
-      console.log(`[DM MASUK] Dari ${senderName}: ${content}`);
 
       if (!isWaConnected || !waSock) {
         console.warn('[WA] Pesan tidak terkirim karena WhatsApp belum terhubung.');
@@ -235,11 +295,17 @@ function startDiscordGateway() {
           text: formattedMessage,
         });
 
-        if (sentMsg?.key?.id) {
+        if (!isItemkuChannel && sentMsg?.key?.id) {
           messageMap.set(sentMsg.key.id, channelId);
         }
 
-        console.log(`[FORWARD] DM Discord diteruskan ke WhatsApp`);
+        console.log(
+          isItemkuOrderChannel
+            ? `[FORWARD] Pesanan itemku Discord diteruskan ke WhatsApp`
+            : isItemkuChatChannel
+              ? `[FORWARD] Chat itemku Discord diteruskan ke WhatsApp`
+              : `[FORWARD] DM Discord diteruskan ke WhatsApp`
+        );
       } catch (err) {
         console.error('[FORWARD ERROR] Gagal mengirim pesan ke WhatsApp:', err.message);
       }
